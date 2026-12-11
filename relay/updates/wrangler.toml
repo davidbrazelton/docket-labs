@@ -1,0 +1,15 @@
+# updates.docket.center: Docket's signed update files (#1438). See README.md in this folder.
+name = "docket-updates"
+main = "src/index.js"
+compatibility_date = "2026-10-01"
+workers_dev = false
+
+# The address every Docket uses (UPDATES_URL in signed-update.mjs). docket.center's DNS is on the same Cloudflare account.
+routes = [{ pattern = "updates.docket.center", custom_domain = true }]
+
+# The files: filled by the workflows with `wrangler r2 object put docket-updates/v1/...`.
+[[r2_buckets]]
+binding = "UPDATES"
+bucket_name = "docket-updates"
+
+# Set as secrets, not here (README.md, "Set it up"): TOKEN_KEY, PRIVATE_REPO (owner/name) and, when needed, REVOKED.
