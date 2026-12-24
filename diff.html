@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Changes</title>
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 256x256">
+<style>
+:root { --bg: #ffffff; --panel: #f7f6f3; --line: #e2e0d8; --text: #1f1e1b; --muted: #6b6a64; --accent: #c2410c; --accent-soft: #fde7d9; --code-bg: #f1efe9;
+  --add-bg: #e6f4ea; --add: #1a7f37; --del-bg: #fdecea; --del: #b42318; --hunk: #eef2f8; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --bg: #1b1b19; --panel: #232321; --line: #373633; --text: #ecebe6; --muted: #a09f98; --accent: #f97316; --accent-soft: #3b2417; --code-bg: #2a2a27;
+    --add-bg: #1d3324; --add: #6fdd8b; --del-bg: #3d1f1d; --del: #ff8c82; --hunk: #24292f; }
+}
+:root[data-theme="dark"] { --bg: #1b1b19; --panel: #232321; --line: #373633; --text: #ecebe6; --muted: #a09f98; --accent: #f97316; --accent-soft: #3b2417; --code-bg: #2a2a27;
+  --add-bg: #1d3324; --add: #6fdd8b; --del-bg: #3d1f1d; --del: #ff8c82; --hunk: #24292f; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { position: sticky; top: 0; z-index: 2; display: flex; gap: 8px; align-items: center; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+header .name { font-weight: 600; flex: 1; min-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+header .name .where { color: var(--muted); font-weight: normal; }
+select, button { font: inherit; font-size: 13px; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; cursor: pointer; max-width: 100%; }
+main { max-width: 1200px; margin: 0 auto; padding: 16px 16px 60px; }
+.note { color: var(--muted); margin: 0 0 12px; }
+.sum { margin: 0 0 12px; }
+.plus { color: var(--add); } .minus { color: var(--del); }
+.commits { margin: 0 0 14px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.commits div { font-size: 13px; } .commits code { color: var(--muted); }
+.files { margin: 0 0 16px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.files a { display: flex; gap: 10px; padding: 4px 12px; color: inherit; text-decoration: none; font: 13px ui-monospace, Consolas, monospace; border-top: 1px solid var(--line); }
+.files a:first-child { border-top: 0; }
+.files a:hover { background: var(--code-bg); }
+.files .p { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file { margin: 0 0 16px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.file h3 { margin: 0; padding: 6px 12px; font: 600 13px ui-monospace, Consolas, monospace; background: var(--panel); border-bottom: 1px solid var(--line); display: flex; gap: 10px; }
+.file h3 .p { flex: 1; overflow-wrap: anywhere; }
+.file .more { padding: 8px 12px; color: var(--muted); }
+.diff { overflow-x: auto; font: 12.5px/1.45 ui-monospace, Consolas, monospace; }
+.diff div { white-space: pre; padding: 0 12px; min-width: max-content; }
+.diff .a { background: var(--add-bg); } .diff .d { background: var(--del-bg); }
+.diff .h { background: var(--hunk); color: var(--muted); }
+.diff .m { color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <span class="name" id="name">Changes</span>
+  <select id="pick" aria-label="Which changes to show" title="A turn of this session, or its whole branch against the branch it started from"></select>
+  <button id="reload" title="Read the list of turns again">Reload</button>
+</header>
+<main id="body"><p class="note">Loading…</p></main>
+<script>
+// What a session's turns changed in git (#1667), opened from the Details panel's Last turn row. One turn's diff at a
+// time, or the whole branch against its base, working tree included. Read only.
+const q = new URLSearchParams(location.search);
+const id = q.get('id');
+try { const t = localStorage.getItem('theme'); if (t) document.documentElement.dataset.theme = JSON.parse(t); } catch {}
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const $ = (x) => document.getElementById(x);
+const get = async (u) => { const r = await fetch(u); const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || `${r.status}`); return d; };
+const base = `/api/sessions/${encodeURIComponent(id)}`;
+const folder = (root) => String(root || '').split('/').filter(Boolean).pop() || root;
+const when = (at) => new Date(at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const counts = (x) => `${x.files} file${x.files === 1 ? '' : 's'} <span class="plus">+${x.add}</span> <span class="minus">−${x.del}</span>`;
+let list = null, views = [];
+
+// The patch as files: [{ path, head, lines }]. Header lines (index, mode, rename) are kept for a binary or renamed file.
+function parse(patch) {
+  const out = [];
+  for (const chunk of String(patch || '').split(/^(?=diff --git )/m)) {
+    if (!chunk.startsWith('diff --git ')) continue;
+    const lines = chunk.replace(/\n$/, '').split('\n');
+    const first = lines[0].match(/^diff --git "?a\/(.*?)"? "?b\/(.*?)"?$/);
+    let p = first ? first[2] : lines[0].slice(11), from = '';
+    const body = [], head = [];
+    let inHunks = false;
+    for (const l of lines.slice(1)) {
+      if (!inHunks && l.startsWith('@@')) inHunks = true;
+      if (inHunks) { body.push(l); continue; }
+      if (l.startsWith('+++ b/')) p = l.slice(6);
+      else if (l.startsWith('rename from ')) from = l.slice(12);
+      else if (/^(Binary files|new file|deleted file|old mode|new mode|similarity)/.test(l)) head.push(l);
+    }
+    out.push({ path: p, from, head, lines: body });
+  }
+  return out;
+}
+function fileHtml(f, stat, i) {
+  const rows = f.lines.map((l) => {
+    const c = l.startsWith('@@') ? 'h' : l.startsWith('+') ? 'a' : l.startsWith('-') ? 'd' : l.startsWith('\\') ? 'm' : '';
+    return `<div${c ? ` class="${c}"` : ''}>${esc(l) || ' '}</div>`;
+  }).join('');
+  const meta = f.head.length ? `<div class="more">${f.head.map(esc).join('<br>')}</div>` : '';
+  return `<section class="file" id="f${i}"><h3><span class="p">${f.from ? `${esc(f.from)} → ` : ''}${esc(f.path)}</span>${stat ? `<span><span class="plus">+${stat.add}</span> <span class="minus">−${stat.del}</span></span>` : ''}</h3>${meta}${rows ? `<div class="diff">${rows}</div>` : ''}</section>`;
+}
+const statOf = (d, p) => d.list?.find((x) => x.path === p || x.path.endsWith(`=> ${p}`) || x.path.includes(p));
+
+async function show() {
+  const v = views[Number($('pick').value)] || views[0];
+  if (!v) return;
+  const body = $('body');
+  body.innerHTML = '<p class="note">Loading…</p>';
+  const url = v.kind === 'branch' ? `${base}/turn-diff?${new URLSearchParams({ branch: v.root })}` : `${base}/turn-diff?${new URLSearchParams({ n: v.n, root: v.root })}`;
+  let d; try { d = await get(url); } catch (e) { body.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
+  if (d.error) { body.innerHTML = `<p class="note">${esc(d.error)}</p>`; return; }
+  const head = v.kind === 'branch'
+    ? `<p class="sum">${d.branch ? `<b>${esc(d.branch)}</b>` : 'This folder'} against <b>${esc(d.base)}</b>, uncommitted edits included, in ${esc(v.root)}: ${counts(d)}</p>`
+    : `<p class="sum">Turn ${v.n}, ended ${esc(when(v.at))}, in ${esc(v.root)}: ${counts(d)}</p>`;
+  const commits = v.commits?.length ? `<div class="commits"><div class="note" style="margin:0">Commits made in this turn</div>${v.commits.map((c) => `<div><code>${esc(c.sha)}</code> ${esc(c.subject)}</div>`).join('')}</div>` : '';
+  const files = parse(d.patch);
+  const index = (d.list || []).map((x, i) => `<a href="#f${i}" data-file="${esc(x.path)}" data-i="${i}"><span class="p">${esc(x.path)}</span>${x.bin ? '<span class="note" style="margin:0">binary</span>' : `<span class="plus">+${x.add}</span><span class="minus">−${x.del}</span>`}</a>`).join('');
+  const parts = d.big
+    ? (d.list || []).map((x, i) => `<section class="file" id="f${i}"><h3><span class="p">${esc(x.path)}</span></h3><div class="more">Too big to show all at once: pick it in the list above.</div></section>`).join('')
+    : files.map((f, i) => fileHtml(f, statOf(d, f.path), i)).join('');
+  body.innerHTML = head + commits + (index ? `<div class="files">${index}</div>` : '<p class="note">No file changes.</p>') + parts;
+  if (d.big) body.querySelectorAll('.files a').forEach((a) => a.addEventListener('click', async () => {
+    const sec = $('f' + a.dataset.i); if (!sec || sec.dataset.loaded) return;
+    sec.dataset.loaded = '1';
+    try { const one = await get(`${url}&${new URLSearchParams({ file: a.dataset.file.replace(/^.*=> /, '').replace(/[{}]/g, '') })}`); const f = parse(one.patch)[0]; if (f) sec.outerHTML = fileHtml(f, statOf(d, f.path), a.dataset.i); }
+    catch (e) { sec.querySelector('.more').textContent = e.message; }
+  }));
+}
+
+async function load() {
+  try { list = await get(`${base}/turn-diffs`); } catch (e) { $('body').innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
+  $('name').innerHTML = `Changes <span class="where">· ${esc(list.title || 'session')}</span>`;
+  document.title = `Changes · ${list.title || 'session'}`;
+  views = [];
+  for (const t of list.turns) for (const r of t.repos) views.push({ kind: 'turn', n: t.n, at: t.at, root: r.root, commits: r.commits, label: `Turn ${t.n} · ${r.files} file${r.files === 1 ? '' : 's'} +${r.add} −${r.del} · ${when(t.at)}${t.repos.length > 1 ? ` · ${folder(r.root)}` : ''}` });
+  for (const root of list.repos) views.push({ kind: 'branch', root, label: `Whole branch · ${folder(root)}` });
+  if (!views.length) { $('body').innerHTML = '<p class="note">No turn of this session has changed a file in a git folder yet.</p>'; $('pick').hidden = true; return; }
+  const want = Number(q.get('n')) || 0, at = Math.max(0, views.findIndex((v) => v.kind === 'turn' && (!want || v.n === want)));
+  $('pick').innerHTML = views.map((v, i) => `<option value="${i}">${esc(v.label)}</option>`).join('');
+  $('pick').value = String(at);
+  show();
+}
+$('pick').addEventListener('change', show);
+$('reload').addEventListener('click', load);
+load();
+</script>
+</body>
+</html>

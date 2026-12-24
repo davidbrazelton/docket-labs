@@ -1,0 +1,5 @@
+# The phone app talks only to the Docket relay, runs only its own scripts, and is never shown inside another site.
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; connect-src 'self' wss://relay.docket.center; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
